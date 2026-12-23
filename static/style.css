@@ -43,7 +43,7 @@ body {
   animation: fadeIn 0.3s ease-in-out;
 }
 
-.hidden {
+#chat-container.hidden {
   display: none;
 }
 
