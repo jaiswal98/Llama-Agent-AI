@@ -14,12 +14,12 @@ class FakePrices:
     name = "Test Source"
 
     def daily_history(self, symbol):
-        if symbol == "NOPE":
+        if symbol == "NOPE.NS":
             raise SymbolNotFound(symbol)
-        if symbol == "DOWN":
+        if symbol == "DOWN.NS":
             raise PriceDataError("timed out")
         dates = [date(2026, 12, 22) - timedelta(days=i) for i in range(249, -1, -1)]
-        return PriceHistory(symbol, "USD", dates, [float(n) for n in range(1, 251)])
+        return PriceHistory(symbol, "INR", dates, [float(n) for n in range(1, 251)])
 
 
 @pytest.fixture(params=["run_app_old", "run_app_new"])
@@ -54,14 +54,14 @@ def _line(text):
 
 
 def test_symbol_question_uses_fetched_prices(chat):
-    reply, prompt = chat("How is AAPL doing?")
+    reply, prompt = chat("How is TCS doing?")
     data = (
-        "AAPL: last daily close 250.00 USD on 2026-12-22 (Test Source). "
+        "TCS.NS: last daily close 250.00 INR on 2026-12-22 (Test Source). "
         "SMA20 240.50, SMA50 225.50, SMA200 150.50, EMA20 240.50, RSI14 100.0."
     )
     assert reply == f"{data}\n\nModel answer"
     assert data in prompt
-    assert prompt.endswith("user: How is AAPL doing?\nassistant:")
+    assert prompt.endswith("user: How is TCS doing?\nassistant:")
 
 
 def test_question_without_symbol_is_unchanged(chat):
@@ -72,13 +72,13 @@ def test_question_without_symbol_is_unchanged(chat):
 
 def test_missing_prices_are_reported(chat):
     reply, prompt = chat("Compare NOPE and DOWN")
-    assert "NOPE: no daily prices found on Test Source." in reply
-    assert "DOWN: prices could not be fetched from Test Source." in reply
+    assert "NOPE.NS: no daily prices found on Test Source. For a US stock, type NOPE.US." in reply
+    assert "DOWN.NS: prices could not be fetched from Test Source." in reply
     assert "do not guess" in prompt
 
 
 def test_earlier_messages_stay_in_the_prompt_once(chat):
-    chat("How is AAPL doing?")
+    chat("How is TCS doing?")
     _, prompt = chat("What is swing trading?")
-    assert prompt.count("user: How is AAPL doing?") == 1
+    assert prompt.count("user: How is TCS doing?") == 1
     assert prompt.count("user: What is swing trading?") == 1

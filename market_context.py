@@ -40,10 +40,19 @@ NOT_SYMBOLS = set(
     """.split()
 )
 
-_DOLLAR = re.compile(r"(?<!\w)\$([A-Za-z][A-Za-z0-9&]*(?:[.\-][A-Za-z0-9]+)?)")
-# Exchange suffixes (TCS.NS, BTC-USD), forex and futures (EURUSD=X), indices (^NSEI)
+# The second half of a pair such as BTC-USD. Other hyphens belong to the ticker,
+# as in BAJAJ-AUTO.
+QUOTE_CURRENCIES = {"USD", "INR", "EUR", "GBP", "JPY", "USDT", "BTC", "ETH"}
+
+_DOLLAR = re.compile(r"(?<!\w)\$([A-Za-z][A-Za-z0-9&]*(?:-[A-Za-z0-9]+)?(?:\.[A-Za-z]+)?)")
+# Indices (^NSEI), exchange suffixes (TCS.NS, AAPL.US), forex and futures
+# (EURUSD=X), and hyphenated tickers or pairs (BAJAJ-AUTO, BTC-USD)
 _QUALIFIED = re.compile(
-    r"(?<![\w.^$])(\^[A-Z][A-Z0-9]*|[A-Z0-9&]+(?:\.[A-Z]{1,3}|-[A-Z]{1,4}|=[XF]))(?![\w-])"
+    r"(?<![\w.^$&\-])("
+    r"\^[A-Z][A-Z0-9]*"
+    r"|[A-Z0-9&]+(?:-[A-Z0-9]+)?(?:\.[A-Z]{1,3}|=[XF])"
+    r"|[A-Z][A-Z0-9&]*-[A-Z]{1,4}"
+    r")(?![\w-]|\.\w)"
 )
 _BARE = re.compile(r"(?<![\w.^$\-/])[A-Z][A-Z&]{1,11}(?![\w=\-/]|\.\w)")
 _WORD = re.compile(r"(?<![\w.^$\-])[A-Za-z]+(?![\w=\-]|\.\w)")
@@ -55,7 +64,8 @@ def find_symbols(text: str) -> list[str]:
     for match in _DOLLAR.finditer(text):
         found.append((match.start(), _resolve(match[1].upper())))
     for match in _QUALIFIED.finditer(text):
-        found.append((match.start(), match[1]))
+        if match[1].split("-")[0] not in NOT_SYMBOLS:
+            found.append((match.start(), _resolve(match[1])))
     for match in _WORD.finditer(text):
         if match[0].upper() in ALIASES:
             found.append((match.start(), ALIASES[match[0].upper()]))
@@ -73,11 +83,12 @@ def find_symbols(text: str) -> list[str]:
 def _resolve(ticker: str) -> str:
     if ticker in ALIASES:
         return ALIASES[ticker]
-    if re.search(r"[.\-]", ticker):
+    if ticker.endswith(".US"):
+        return ticker.removesuffix(".US")  # Yahoo has no suffix for US stocks.
+    if re.search(r"[.^=]", ticker) or ticker.partition("-")[2] in QUOTE_CURRENCIES:
         return ticker
-    # Plain tickers are read as US stocks unless a suffix is set. This is a
-    # guess: the project has not settled on a market yet. ".NS" means NSE India.
-    return ticker + os.environ.get("DEFAULT_SYMBOL_SUFFIX", "")
+    # Plain tickers are read as NSE India stocks unless this is overridden.
+    return ticker + os.environ.get("DEFAULT_SYMBOL_SUFFIX", ".NS")
 
 
 @dataclass(frozen=True)
@@ -97,7 +108,10 @@ def build_market_context(message: str, source: PriceSource) -> MarketContext:
         try:
             lines.append(describe(source.daily_history(symbol), source.name))
         except SymbolNotFound:
-            lines.append(f"{symbol}: no daily prices found on {source.name}.")
+            line = f"{symbol}: no daily prices found on {source.name}."
+            if symbol.endswith(".NS"):
+                line += f" For a US stock, type {symbol.removesuffix('.NS')}.US."
+            lines.append(line)
         except PriceDataError as exc:
             logger.warning("No prices for %s: %s", symbol, exc)
             lines.append(f"{symbol}: prices could not be fetched from {source.name}.")

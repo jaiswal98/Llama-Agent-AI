@@ -47,8 +47,8 @@ class YahooPriceSource:
     """Yahoo Finance's chart endpoint. It needs no key.
 
     Yahoo does not document or support this endpoint, so it can change or
-    rate-limit without notice. It covers US and Indian stocks, indices, crypto
-    and forex, which is why it is the default while the market is undecided.
+    rate-limit without notice. It covers Indian and US stocks, indices, crypto
+    and forex.
     """
 
     name = "Yahoo Finance"

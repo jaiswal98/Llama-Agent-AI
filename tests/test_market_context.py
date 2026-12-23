@@ -7,17 +7,19 @@ from market_data import PriceHistory
 
 
 @pytest.mark.parametrize("text, expected", [
-    ("What is AAPL trading at?", ["AAPL"]),
-    ("Is AAPL's RSI high? And MSFT.", ["AAPL", "MSFT"]),
-    ("compare $f with $brk-b", ["F", "BRK-B"]),
-    ("How is TCS.NS doing vs RELIANCE.NS?", ["TCS.NS", "RELIANCE.NS"]),
-    ("Look at M&M.NS and BTC-USD.", ["M&M.NS", "BTC-USD"]),
+    ("What is TCS trading at?", ["TCS.NS"]),
+    ("Is INFY's RSI high? And M&M.", ["INFY.NS", "M&M.NS"]),
+    ("BAJAJ-AUTO or BAJAJ-AUTO.NS, and $m&m", ["BAJAJ-AUTO.NS", "M&M.NS"]),
+    ("How is TCS.NS doing vs RELIANCE.BO?", ["TCS.NS", "RELIANCE.BO"]),
+    ("Compare AAPL.US with $brk-b.us and $f.us.", ["AAPL", "BRK-B", "F"]),
+    ("Look at BTC-USD.", ["BTC-USD"]),
     ("Is ^NSEI or EURUSD=X trending?", ["^NSEI", "EURUSD=X"]),
     ("Price of bitcoin and Nifty today", ["BTC-USD", "^NSEI"]),
     ("BTC then BTC again", ["BTC-USD"]),
-    ("AAPL", ["AAPL"]),
-    ("$RSI", ["RSI"]),
-    ("AAPL MSFT NVDA and TSLA please", ["AAPL", "MSFT", "NVDA"]),
+    ("SBIN", ["SBIN.NS"]),
+    ("$RSI", ["RSI.NS"]),
+    ("TCS INFY WIPRO and ITC please", ["TCS.NS", "INFY.NS", "WIPRO.NS"]),
+    ("Explain the RSI-SMA cross and the 20-DAY average", []),
     ("What is RSI? Explain MACD and the EMA", []),
     ("I risk $500 per trade, is a 1:2 RR OK?", []),
     ("WHAT IS A STOP LOSS", []),
@@ -28,8 +30,8 @@ def test_find_symbols(text, expected):
 
 
 def test_default_market_suffix(monkeypatch):
-    monkeypatch.setenv("DEFAULT_SYMBOL_SUFFIX", ".NS")
-    assert find_symbols("TCS, INFY.BO and BTC") == ["TCS.NS", "INFY.BO", "BTC-USD"]
+    monkeypatch.setenv("DEFAULT_SYMBOL_SUFFIX", "")
+    assert find_symbols("AAPL, BRK-B and TCS.NS") == ["AAPL", "BRK-B", "TCS.NS"]
 
 
 def test_unavailable_latest_close_is_stated():

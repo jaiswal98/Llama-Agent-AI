@@ -49,13 +49,18 @@ Developers experimenting with LLM-powered chatbots
 
 **Market Data**
 
-Name a symbol in your question: `AAPL`, `$F`, `TCS.NS`, `BTC-USD`, `EURUSD=X`, `^NSEI`, or a common name such as bitcoin or nifty. Type tickers in capitals, or put `$` in front.
+Name a symbol in your question. Type tickers in capitals, or put `$` in front.
+
+- NSE India: `TCS`, `BAJAJ-AUTO`
+- BSE India: `TCS.BO`
+- US: `AAPL.US`
+- Indices, crypto and forex: `^NSEI`, `BTC-USD`, `EURUSD=X`, or a common name such as nifty or bitcoin
 
 Prices are daily closes from Yahoo Finance, not live quotes. They need no key, but Yahoo doesn't officially support this endpoint and it can stop working without notice.
 
 Two environment variables change the defaults:
 
-- `DEFAULT_SYMBOL_SUFFIX` is added to plain tickers. It is empty by default, which means US stocks. Set it to `.NS` for NSE India.
+- `DEFAULT_SYMBOL_SUFFIX` is added to plain tickers. The default is `.NS`, which means NSE India. Set it to an empty value for US stocks.
 - `PRICE_SOURCE` picks the data source. Only `yahoo` exists so far. To add another, write a class in `market_data.py` and list it in `PRICE_SOURCES`.
 
 **Run and Test**
