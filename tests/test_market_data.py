@@ -6,7 +6,7 @@ import requests
 import market_data
 from market_data import (
     CachedPriceSource, PriceDataError, PriceHistory, SymbolNotFound, YahooPriceSource,
-    parse_yahoo_chart,
+    fill_missing_close, parse_yahoo_chart,
 )  # fmt: skip
 
 
@@ -39,6 +39,26 @@ def test_skips_gaps_and_keeps_last_value_per_day():
     payload = chart([OPEN_21, OPEN_22, CLOSE_22], [None, 105, 106])
     history = parse_yahoo_chart("AAPL", payload, datetime.now(timezone.utc))
     assert history.dates == [date(2026, 12, 22)] and history.closes == [106]
+
+
+def test_fills_blank_latest_close_from_day_chart():
+    open_23, close_23 = ts(2026, 12, 23, 14, 30), ts(2026, 12, 23, 21)
+    now = datetime(2026, 12, 23, 16, tzinfo=timezone.utc)
+    session = (open_23, close_23)
+    history = parse_yahoo_chart(
+        "AAPL", chart([OPEN_21, OPEN_22, open_23], [100, None, 105], session=session), now
+    )
+    assert history.dates == [date(2026, 12, 21)] and history.missing == date(2026, 12, 22)
+
+    day = chart([open_23], [105], session=session)
+    day["chart"]["result"][0]["meta"]["chartPreviousClose"] = 103
+    filled = fill_missing_close(history, day)
+    assert filled.dates[-1] == date(2026, 12, 22) and filled.closes == [100, 103]
+    assert filled.missing is None
+
+    # Before the next session opens, the day chart still shows the 22nd.
+    day["chart"]["result"][0]["timestamp"] = [OPEN_22]
+    assert fill_missing_close(history, day) == history
 
 
 def test_dates_follow_exchange_time_across_clock_changes():

@@ -1,6 +1,9 @@
+from datetime import date
+
 import pytest
 
-from market_context import find_symbols
+from market_context import describe, find_symbols
+from market_data import PriceHistory
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -27,3 +30,11 @@ def test_find_symbols(text, expected):
 def test_default_market_suffix(monkeypatch):
     monkeypatch.setenv("DEFAULT_SYMBOL_SUFFIX", ".NS")
     assert find_symbols("TCS, INFY.BO and BTC") == ["TCS.NS", "INFY.BO", "BTC-USD"]
+
+
+def test_unavailable_latest_close_is_stated():
+    history = PriceHistory("X", "USD", [date(2026, 12, 21)], [1.082], date(2026, 12, 22))
+    assert describe(history, "Test") == (
+        "X: last daily close 1.0820 USD on 2026-12-21 (Test). "
+        "The 2026-12-22 close is not available yet."
+    )

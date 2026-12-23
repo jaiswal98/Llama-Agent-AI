@@ -129,8 +129,12 @@ def describe(history: PriceHistory, source_name: str) -> str:
         f"{history.symbol}: last daily close {price} on "
         f"{history.dates[-1].isoformat()} ({source_name})."
     )
+    if history.missing:
+        text += f" The {history.missing.isoformat()} close is not available yet."
     return f"{text} {', '.join(parts)}." if parts else text
 
 
 def _price(value: float) -> str:
-    return f"{value:,.2f}" if abs(value) >= 10 else f"{value:.5g}"
+    if abs(value) >= 10:
+        return f"{value:,.2f}"
+    return f"{value:.4f}" if abs(value) >= 1 else f"{value:.5g}"

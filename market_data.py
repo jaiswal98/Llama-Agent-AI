@@ -5,15 +5,19 @@ errors below. To change provider, write a class with a `name` and a
 `daily_history(symbol)` method, then add it to `PRICE_SOURCES`.
 """
 
+import logging
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Protocol
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
+
+
+logger = logging.getLogger(__name__)
 
 
 class PriceDataError(Exception):
@@ -30,6 +34,7 @@ class PriceHistory:
     currency: str
     dates: list[date]  # oldest first, finished sessions only
     closes: list[float]  # adjusted for splits, not for dividends
+    missing: date | None = None  # a later finished session with no close yet
 
 
 class PriceSource(Protocol):
@@ -53,10 +58,23 @@ class YahooPriceSource:
         self.timeout = timeout
 
     def daily_history(self, symbol: str) -> PriceHistory:
+        history = parse_yahoo_chart(
+            symbol, self._fetch(symbol, "2y"), datetime.now(timezone.utc)
+        )
+        if history.missing:
+            # The latest finished session is sometimes blank in the long history
+            # while the one-day chart already has it as the previous close.
+            try:
+                history = fill_missing_close(history, self._fetch(symbol, "1d"))
+            except PriceDataError as exc:
+                logger.warning("Could not fill the close for %s: %s", symbol, exc)
+        return history
+
+    def _fetch(self, symbol: str, period: str) -> dict:
         try:
             response = requests.get(
                 self.url + quote(symbol, safe=""),
-                params={"range": "2y", "interval": "1d"},
+                params={"range": period, "interval": "1d"},
                 # Yahoo rejects the default python-requests agent.
                 headers={"User-Agent": "Mozilla/5.0"},
                 timeout=self.timeout,
@@ -64,10 +82,9 @@ class YahooPriceSource:
             if response.status_code == 404:
                 raise SymbolNotFound(symbol)
             response.raise_for_status()
-            payload = response.json()
+            return response.json()
         except (requests.RequestException, ValueError) as exc:
             raise PriceDataError(f"{self.name} request failed: {exc}") from exc
-        return parse_yahoo_chart(symbol, payload, datetime.now(timezone.utc))
 
 
 def parse_yahoo_chart(symbol: str, payload: dict, now: datetime) -> PriceHistory:
@@ -89,20 +106,53 @@ def parse_yahoo_chart(symbol: str, payload: dict, now: datetime) -> PriceHistory
     open_since = start if start and end and now.timestamp() < end else None
 
     exchange_tz = _exchange_timezone(meta)
-    by_date = {}
+    by_date, blank = {}, set()
     for ts, close in zip(timestamps, closes):
-        if close is None or (open_since is not None and ts >= open_since):
+        if open_since is not None and ts >= open_since:
             continue
-        by_date[datetime.fromtimestamp(ts, exchange_tz).date()] = float(close)
+        day = datetime.fromtimestamp(ts, exchange_tz).date()
+        if close is not None:
+            by_date[day] = float(close)
+        else:
+            blank.add(day)
     if not by_date:
         raise SymbolNotFound(symbol)
 
     dates = sorted(by_date)
+    missing = max(blank - by_date.keys(), default=None)
     return PriceHistory(
         symbol=meta.get("symbol") or symbol,
         currency=meta.get("currency") or "",
         dates=dates,
         closes=[by_date[d] for d in dates],
+        missing=missing if missing and missing > dates[-1] else None,
+    )
+
+
+def fill_missing_close(history: PriceHistory, day_chart: dict) -> PriceHistory:
+    """Add the missing close from a one-day chart, whose `chartPreviousClose` is
+    the close of the session before the one it shows."""
+    try:
+        result = day_chart["chart"]["result"][0]
+        meta = result["meta"]
+        close = meta["chartPreviousClose"]
+        shown = datetime.fromtimestamp(
+            meta["currentTradingPeriod"]["regular"]["start"], _exchange_timezone(meta)
+        ).date()
+        bar = datetime.fromtimestamp(
+            result["timestamp"][-1], _exchange_timezone(meta)
+        ).date()
+    except (KeyError, IndexError, TypeError):
+        return history
+    # Use it only once the next session has started; before that, the previous
+    # close belongs to an earlier day than the missing one.
+    if close is None or bar != shown or shown <= history.missing:
+        return history
+    return replace(
+        history,
+        dates=[*history.dates, history.missing],
+        closes=[*history.closes, float(close)],
+        missing=None,
     )
 
 
