@@ -84,6 +84,35 @@ body {
   margin-right: auto;
 }
 
+.error {
+  background-color: #fdecea;
+  color: #8a1c12;
+  margin-right: auto;
+}
+
+/* Markdown inside replies */
+.bot > :first-child {
+  margin-top: 0;
+}
+
+.bot > :last-child {
+  margin-bottom: 0;
+}
+
+.bot h1, .bot h2, .bot h3, .bot h4, .bot h5, .bot h6 {
+  font-size: 1em;
+  margin: 12px 0 6px;
+}
+
+.bot ul, .bot ol {
+  padding-left: 20px;
+}
+
+.bot pre, .bot table {
+  display: block;
+  overflow-x: auto;
+}
+
 /* Input area */
 #chat-input-area {
   display: flex;
