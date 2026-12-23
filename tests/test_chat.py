@@ -23,7 +23,7 @@ class FakePrices:
 
 @pytest.fixture(params=["run_app_old", "run_app_new"])
 def chat(request, monkeypatch):
-    # run_app_new cannot import its knowledge base yet, so a stub stands in.
+    # The real knowledge base loads an embedding model and reads data/, so a stub stands in.
     helper = types.ModuleType("rag_helper")
     helper.TradingKnowledgeBase = lambda: types.SimpleNamespace(retrieve_context=lambda q: "")
     monkeypatch.setitem(sys.modules, "rag_helper", helper)

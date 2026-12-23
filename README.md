@@ -27,6 +27,28 @@ Frontend: HTML, CSS, JavaScript (floating chat UI)
 
 Templates & Static Files: Jinja2, custom CSS/JS
 
+**Setup**
+
+You need Python 3.11 or newer and [Ollama](https://ollama.com).
+
+```
+pip install -r requirements.txt
+ollama pull llama3.2:1b
+uvicorn run_app_new:app
+```
+
+To run the version without documents, use `run_app_old:app` instead.
+
+Then open http://localhost:8000. Ollama must be running for the chatbot to reply. Once you have added documents, the first start downloads a small embedding model (`all-MiniLM-L6-v2`), so it needs an internet connection.
+
+**Adding Documents**
+
+Put your documents in the `data/` folder as UTF-8 `.txt` or `.md` files, directly in the folder and not in subfolders. Other file types are skipped with a warning.
+
+Restart the app after you add, edit or remove a document. It rebuilds its index when the documents have changed.
+
+If `data/` is missing or empty, the app still starts. It logs a warning and answers without documents.
+
 **How It Works**
 
 User clicks the floating chat icon to open the chat window.
@@ -63,13 +85,7 @@ Two environment variables change the defaults:
 - `DEFAULT_SYMBOL_SUFFIX` is added to plain tickers. The default is `.NS`, which means NSE India. Set it to an empty value for US stocks.
 - `PRICE_SOURCE` picks the data source. Only `yahoo` exists so far. To add another, write a class in `market_data.py` and list it in `PRICE_SOURCES`.
 
-**Run and Test**
-
-```
-pip install -r requirements.txt
-ollama pull llama3.2:1b
-uvicorn run_app_old:app --reload
-```
+**Test**
 
 ```
 pip install -r requirements-dev.txt

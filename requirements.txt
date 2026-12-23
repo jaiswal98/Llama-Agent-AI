@@ -3,4 +3,7 @@ uvicorn==0.36.0
 requests==2.32.5
 Jinja2==3.1.6
 pydantic==2.11.9
+faiss-cpu==1.16.1
+sentence-transformers==6.3.0
+numpy==2.3.5
 tzdata==2026.6
