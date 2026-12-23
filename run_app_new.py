@@ -5,6 +5,8 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 import requests
 import json
+from market_context import build_market_context
+from market_data import get_price_source
 from rag_helper import TradingKnowledgeBase
 
 app = FastAPI(title="AI Trading Chatbot with RAG")
@@ -14,6 +16,8 @@ templates = Jinja2Templates(directory="templates")
 
 # Load FAISS
 kb = TradingKnowledgeBase()
+
+price_source = get_price_source()
 
 # Chat memory
 chat_history = []
@@ -36,6 +40,7 @@ async def chat_completion(request: ChatRequest):
     user_message = request.messages[-1]["content"]
 
     context = kb.retrieve_context(user_message)
+    market = build_market_context(user_message, price_source)
 
     chat_history.append({"role": "user", "content": user_message})
 
@@ -52,8 +57,11 @@ async def chat_completion(request: ChatRequest):
         f"Chat History:\n"
     )
 
-    for msg in chat_history:
+    for msg in chat_history[:-1]:
         prompt += f"{msg['role']}: {msg['content']}\n"
+
+    prompt += market.prompt
+    prompt += f"user: {user_message}\n"
 
     prompt += "assistant:"
 
@@ -71,6 +79,7 @@ async def chat_completion(request: ChatRequest):
             if "response" in data:
                 output_text += data["response"]
 
+    output_text = market.add_to_reply(output_text)
 
     chat_history.append({"role": "assistant", "content": output_text})
 

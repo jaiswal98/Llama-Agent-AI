@@ -70,6 +70,7 @@ body {
   border-radius: 10px;
   max-width: 80%;
   word-wrap: break-word;
+  white-space: pre-wrap;
 }
 
 .user {
