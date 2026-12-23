@@ -3,14 +3,21 @@ import math
 import zipfile
 from dataclasses import replace
 from datetime import date, timedelta
+from functools import partial
 from statistics import NormalDist
 
 import pytest
 
 from backtest import nse_data
 from backtest.charges import option_order_charges
-from backtest.engine import UP, Settings, find_quote, monthly_expiry, run, summarise
+from backtest.engine import (
+    Settings, build_spread, find_quote, monthly_expiry, run, spread_price, summarise,
+)
 from backtest.nse_data import Quote, file_url, load_day, parse_bhavcopy
+from backtest.rules import (
+    DOWN, UP, Market, Want, always, buy_after_fall, expect_big_move, follow_trend,
+    only_above_average, stay_in_range,
+)
 
 OLD = """INSTRUMENT,SYMBOL,EXPIRY_DT,STRIKE_PR,OPTION_TYP,OPEN,HIGH,LOW,CLOSE,SETTLE_PR,CONTRACTS,VAL_INLAKH,OPEN_INT,CHG_IN_OI,TIMESTAMP,
 FUTIDX,NIFTY,30-Jan-2020,0,XX,1,1,1,12300,12300,5,1,1,1,15-JAN-2020,
@@ -81,7 +88,11 @@ def test_finds_an_option_whose_expiry_moved():
 # A made-up market: Nifty jumps between levels, and options are priced with a
 # normal distribution whose spread shrinks to nothing at expiry.
 EXPIRY = date(2020, 3, 26)
-NO_COSTS = Settings(trend_days=2, slippage=0, min_slippage=0, max_trade_loss=1e9, min_volume=1)
+NO_COSTS = Settings(
+    rule=partial(follow_trend, days=2), slippage=0, min_slippage=0, max_trade_loss=1e9,
+    min_volume=1,
+)
+ALWAYS_UP = partial(always, wants=(Want(UP),))
 
 
 def market(levels, volume=10):
@@ -102,22 +113,28 @@ def market(levels, volume=10):
     return sorted(nifty), chain, nifty
 
 
+def _spread(trade):
+    (spread,) = trade.spreads
+    return spread.direction, spread.low, spread.high, spread.kind
+
+
 def test_trades_the_day_after_the_signal_and_closes_near_expiry():
     # Rises on day 1, so the first trade can only open on day 2.
     days, chain, nifty = market([10000, 10100] + [10200] * 60)
     result = run([d for d in days if d <= EXPIRY], chain, nifty, NO_COSTS)
     first = result.trades[0]
     assert first.opened == days[2]
-    assert (first.kind, first.long_strike, first.short_strike) == ("CE", 10200, 10300)
+    assert _spread(first) == (UP, 10200, 10300, "CE")
 
 
 def test_profit_matches_the_option_prices():
     days, chain, nifty = market([10000, 10100, 10200] + [10400] * 60)
-    s = replace(NO_COSTS, direction=UP)
+    s = replace(NO_COSTS, rule=ALWAYS_UP)
     trade = run([d for d in days if d <= EXPIRY], chain, nifty, s).trades[0]
     assert trade.reason == "near expiry"
     assert (EXPIRY - trade.closed).days == s.exit_days
-    long_key, short_key = (EXPIRY, trade.long_strike, "CE"), (EXPIRY, trade.short_strike, "CE")
+    _, low, high, _ = _spread(trade)
+    long_key, short_key = (EXPIRY, low, "CE"), (EXPIRY, high, "CE")
     opened, closed = chain(trade.opened), chain(trade.closed)
     paid = opened[long_key].close - opened[short_key].close
     got = closed[long_key].close - closed[short_key].close
@@ -127,26 +144,26 @@ def test_profit_matches_the_option_prices():
 def test_flips_when_the_trend_changes():
     days, chain, nifty = market([10000, 10100, 10200, 10300, 9800, 9700, 9700])
     trades = run(days, chain, nifty, replace(NO_COSTS, min_days=0)).trades
-    assert trades[0].reason == "trend changed"
+    assert trades[0].reason == "rule changed"
     assert trades[0].closed == days[5]  # Nifty fell on day 4
 
 
 def test_direction_ignores_the_close_it_trades_at():
     for traded_at in (9500, 10900):
         days, chain, nifty = market([10000, 10100, 10200, traded_at, 9000, 8900])
-        trade = run(days, chain, nifty, replace(NO_COSTS, trend_days=3, min_days=0)).trades[0]
-        assert (trade.opened, trade.direction) == (days[3], UP)
+        trade = run(days, chain, nifty, replace(NO_COSTS, rule=partial(follow_trend, days=3), min_days=0)).trades[0]
+        assert (trade.opened, trade.spreads[0].direction) == (days[3], UP)
 
 
 def test_a_stale_deep_option_does_not_create_profit():
     days, chain, nifty = market([10000, 10100, 10200] + [10900] * 60)
-    s = replace(NO_COSTS, direction=UP)
+    s = replace(NO_COSTS, rule=ALWAYS_UP)
     days = [d for d in days if d <= EXPIRY]
     good = run(days, chain, nifty, s).trades[0]
 
     def stale(day):
         # The sold call last traded hours earlier, far below its real price.
-        key = (EXPIRY, good.short_strike, "CE")
+        key = (EXPIRY, good.spreads[0].high, "CE")
         return {**chain(day), key: Quote(200, 1)} if day == good.closed else chain(day)
 
     bad = run(days, stale, nifty, s).trades[0]
@@ -156,7 +173,7 @@ def test_a_stale_deep_option_does_not_create_profit():
 
 def test_loss_never_exceeds_the_price_paid_plus_costs():
     days, chain, nifty = market([10000, 10100, 10200] + [9000] * 60)
-    s = replace(NO_COSTS, direction=UP, slippage=0.003, min_slippage=0.00005)
+    s = replace(NO_COSTS, rule=ALWAYS_UP, slippage=0.003, min_slippage=0.00005)
     trade = run([d for d in days if d <= EXPIRY], chain, nifty, s).trades[0]
     # The last two orders can still cost a little slippage on worthless options.
     assert -trade.planned_loss - 1.0 * trade.quantity <= trade.gross < 0
@@ -185,3 +202,76 @@ def test_summary():
     s = summarise(trades)
     assert (s.trades, s.wins, s.net, s.worst, s.max_fall) == (4, 2, 200, -300, 400)
     assert summarise([]).trades == 0
+
+
+def test_builds_each_kind_of_spread():
+    s = Settings(width=0.01)
+    built = [
+        build_spread(want, 10000, s)
+        for want in (Want(UP), Want(DOWN), Want(UP, 0.02), Want(DOWN, 0.02))
+    ]
+    assert [(b.low, b.high, b.kind) for b in built] == [
+        (10000, 10100, "CE"), (9900, 10000, "PE"), (9700, 9800, "PE"), (10200, 10300, "CE"),
+    ]
+    # Buying one option and selling the other, whichever way round it is built.
+    assert [[bought for _, bought in b.orders] for b in built] == [
+        [True, False], [False, True], [True, False], [False, True],
+    ]
+    # Sold spreads win when Nifty stays put; both kinds lose if it moves against them.
+    assert [b.at_expiry(10000) for b in built] == [0, 0, 100, 100]
+    assert [b.at_expiry(9000) for b in built] == [0, 100, 0, 100]
+
+
+def test_call_and_put_versions_are_worth_the_same():
+    days, chain, _ = market([10000])
+    prices = chain(days[0])
+    for direction in (UP, DOWN):
+        spread = build_spread(Want(direction, 0.02), 10000, NO_COSTS)
+        values = [
+            spread.value(prices[EXPIRY, spread.low, k].close, prices[EXPIRY, spread.high, k].close, k)
+            for k in ("CE", "PE")
+        ]
+        assert values[0] == pytest.approx(values[1])
+        assert spread_price(prices, EXPIRY, spread)[0] == pytest.approx(values[0])
+
+
+@pytest.mark.parametrize("end, wins", [(10000, True), (9000, False), (11000, False)])
+def test_range_trade_wins_only_if_nifty_stays_put(end, wins):
+    days, chain, nifty = market([10000, 10000, 10000] + [end] * 60)
+    s = replace(NO_COSTS, rule=partial(stay_in_range, away=0.03), follow_rule=False, exit_days=0)
+    trade = run([d for d in days if d <= EXPIRY], chain, nifty, s).trades[0]
+    credit = 100 * trade.quantity - trade.planned_loss
+    expected = credit if wins else -trade.planned_loss
+    assert 0 < credit < 100 * trade.quantity
+    assert trade.gross == pytest.approx(expected, abs=20)
+
+
+def test_big_move_trade_loses_at_most_what_was_planned():
+    days, chain, nifty = market([10000] * 70)
+    s = replace(NO_COSTS, rule=partial(always, wants=(Want(UP), Want(DOWN))), exit_days=0)
+    trade = run([d for d in days if d <= EXPIRY], chain, nifty, s).trades[0]
+    assert -trade.planned_loss - 1 <= trade.gross < 0
+
+
+def test_a_sold_spread_is_charged_on_all_four_orders():
+    days, chain, nifty = market([10000] * 70)
+    s = replace(NO_COSTS, rule=partial(always, wants=(Want(UP, 0.02),)))
+    trade = run([d for d in days if d <= EXPIRY], chain, nifty, s).trades[0]
+    assert trade.charges > 4 * 20 * 1.18
+
+
+def test_rules():
+    flat, rising, fallen = [100.0] * 250, [float(n) for n in range(1, 251)], [100.0] * 249 + [96.0]
+    calm, tense = [20.0] * 249 + [10.0], [20.0] * 249 + [40.0]
+    assert follow_trend(Market(rising, []), 50) == (Want(UP),)
+    assert follow_trend(Market(fallen, []), 50, 0.02) == (Want(DOWN, 0.02),)
+    assert follow_trend(Market(rising[:49], []), 50) is None
+    assert only_above_average(Market(fallen, []), 200) == ()
+    assert buy_after_fall(Market(fallen, []), 0.03) == (Want(UP),)
+    assert buy_after_fall(Market(flat, []), 0.03) == ()
+    both = (Want(UP, 0.03), Want(DOWN, 0.03))
+    assert stay_in_range(Market(flat, tense), 0.03, only_high_vix=True) == both
+    assert stay_in_range(Market(flat, calm), 0.03, only_high_vix=True) == ()
+    assert expect_big_move(Market(flat, calm), 0.2) == (Want(UP), Want(DOWN))
+    assert expect_big_move(Market(flat, tense), 0.2) == ()
+    assert expect_big_move(Market(flat, []), 0.2) is None

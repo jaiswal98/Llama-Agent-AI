@@ -8,18 +8,20 @@ import math
 from bisect import bisect_left
 from dataclasses import dataclass, field, replace
 from datetime import date
+from functools import partial
 from typing import Callable
 
 from backtest.charges import option_order_charges
 from backtest.nse_data import Chain, Quote
+from backtest.rules import UP, Market, Want, Wants, follow_trend
 
-UP, DOWN = 1, -1
+HISTORY_DAYS = 260  # closes handed to a rule
 
 
 @dataclass(frozen=True)
 class Settings:
-    trend_days: int = 50  # average that decides the direction
-    direction: int | None = None  # UP or DOWN ignores the trend, for comparison
+    rule: Callable[[Market], Wants] = partial(follow_trend, days=50)
+    follow_rule: bool = True  # close early when the rule no longer wants the trade
     width: float = 0.008  # gap between the strikes, as a share of Nifty
     min_days: int = 25  # least days to expiry when opening
     exit_days: int = 7  # close when this many days or fewer are left
@@ -33,16 +35,46 @@ class Settings:
     max_month_loss: float = 15_000
 
 
+@dataclass(frozen=True)
+class Spread:
+    """Gains as Nifty moves in `direction` between two strikes. It can be built from
+    calls or puts: the payoff is the same, only the premiums differ."""
+
+    direction: int
+    low: float
+    high: float
+    kind: str  # "CE" or "PE"
+
+    @property
+    def gap(self) -> float:
+        return self.high - self.low
+
+    @property
+    def orders(self) -> tuple[tuple[float, bool], tuple[float, bool]]:
+        """(strike, is it bought when opening)"""
+        return (self.low, self.direction == UP), (self.high, self.direction != UP)
+
+    def at_expiry(self, nifty: float) -> float:
+        rise = min(max(nifty - self.low, 0), self.gap)
+        return rise if self.direction == UP else self.gap - rise
+
+    def value(self, low_price: float, high_price: float, kind: str) -> float:
+        """Worth of owning the spread, from 0 to `gap`, given its options' prices."""
+        rise = low_price - high_price
+        if kind == "PE":
+            rise += self.gap
+        return rise if self.direction == UP else self.gap - rise
+
+
 @dataclass
 class Trade:
-    direction: int
-    kind: str
+    wants: tuple[Want, ...]
+    spreads: tuple[Spread, ...]
     expiry: date
-    long_strike: float
-    short_strike: float
     quantity: int
     opened: date
-    planned_loss: float  # price paid for the spread, before charges
+    cost: float  # rupee value of the spreads when opened, with slippage
+    planned_loss: float  # the most it can lose at expiry, before charges
     entry_charges: float
     closed: date | None = None
     reason: str = ""
@@ -89,88 +121,105 @@ def _slip(price: float, nifty: float, s: Settings) -> float:
     return max(price * s.slippage, nifty * s.min_slippage)
 
 
-def spread_price(chain: Chain, trade: "Trade") -> tuple[float, int] | None:
-    """What the open spread is worth per unit, and how well traded that price is.
+def spread_price(chain: Chain, expiry: date, spread: Spread) -> tuple[float, int] | None:
+    """What the spread is worth per unit, and how well traded that price is.
 
     The file has each option's last trade of the day. For options deep in the
     money that can be hours old, which makes the difference between two of them
-    meaningless. A call spread and the put spread on the same strikes always add
-    up to the gap between the strikes (less a little interest), so the better
-    traded of the two pairs is used.
+    meaningless. The call and put versions of a spread are worth the same (less a
+    little interest), so the better traded one is used.
     """
-    gap = abs(trade.long_strike - trade.short_strike)
     found = []
     for kind in ("CE", "PE"):
-        long_q = find_quote(chain, trade.expiry, trade.long_strike, kind)
-        short_q = find_quote(chain, trade.expiry, trade.short_strike, kind)
-        if long_q and short_q:
-            value = long_q.close - short_q.close
-            if kind != trade.kind:
-                value += gap
-            volume = min(long_q.volume, short_q.volume)
-            found.append((volume, min(max(value, 0.0), gap)))
+        low = find_quote(chain, expiry, spread.low, kind)
+        high = find_quote(chain, expiry, spread.high, kind)
+        if low and high:
+            value = spread.value(low.close, high.close, kind)
+            found.append((min(low.volume, high.volume), min(max(value, 0.0), spread.gap)))
     if not found:
         return None
     volume, value = max(found)
     return value, volume
 
 
-def _trend(closes: list[float], days: int) -> int | None:
-    if len(closes) < days:
-        return None
-    return UP if closes[-1] > sum(closes[-days:]) / days else DOWN
+def build_spread(want: Want, nifty: float, s: Settings) -> Spread:
+    # Strikes 100 points apart are far better traded than those 50 apart.
+    gap = max(round(nifty * s.width / 100) * 100, 100)
+    if want.away is None:
+        near = round(nifty / 100) * 100.0
+        above = want.direction == UP
+    else:
+        near = round(nifty * (1 - want.direction * want.away) / 100) * 100.0
+        above = want.direction != UP
+    low, high = (near, near + gap) if above else (near - gap, near)
+    return Spread(want.direction, low, high, "CE" if above else "PE")
 
 
-def _open(chain: Chain, day: date, nifty: float, direction: int, s: Settings) -> Trade | str:
+def _open(
+    chain: Chain, day: date, nifty: float, wants: tuple[Want, ...], s: Settings
+) -> Trade | str:
     expiry = monthly_expiry(chain, day, s.min_days)
     if expiry is None:
         return "no expiry"
-    kind = "CE" if direction == UP else "PE"
-    long_strike = round(nifty / 100) * 100.0
-    # Strikes 100 points apart are far better traded than those 50 apart.
-    gap = max(round(nifty * s.width / 100) * 100, 100)
-    short_strike = long_strike + direction * gap
-    long_q = chain.get((expiry, long_strike, kind))
-    short_q = chain.get((expiry, short_strike, kind))
-    if not long_q or not short_q or min(long_q.volume, short_q.volume) < s.min_volume:
-        return "options too thinly traded"
-    # A spread starting at Nifty's level costs about half the gap. Anything far from
-    # that means the two last trades were at different times.
-    if not 0.25 < (long_q.close - short_q.close) / gap < 0.75:
-        return "prices out of line"
-    quantity = round(s.spread_size / gap)
-    paid = long_q.close + _slip(long_q.close, nifty, s)
-    received = short_q.close - _slip(short_q.close, nifty, s)
-    planned_loss = (paid - received) * quantity
+    spreads = tuple(build_spread(want, nifty, s) for want in wants)
+    quantity = round(s.spread_size / spreads[0].gap)
+    cost = charges = 0.0
+    for want, spread in zip(wants, spreads):
+        quotes = [chain.get((expiry, strike, spread.kind)) for strike, _ in spread.orders]
+        if None in quotes or min(q.volume for q in quotes) < s.min_volume:
+            return "options too thinly traded"
+        low, high = quotes
+        # The premium is about half the gap for a spread at Nifty's level and less
+        # further out. Anything else means the last trades were at different times.
+        least = 0.25 if want.away is None else 0.02
+        if not least < abs(low.close - high.close) / spread.gap < 0.75:
+            return "prices out of line"
+        if (low.close > high.close) != (spread.kind == "CE"):
+            return "prices out of line"
+        cost += spread.value(low.close, high.close, spread.kind) * quantity
+        for quote, (_, bought) in zip(quotes, spread.orders):
+            cost += _slip(quote.close, nifty, s) * quantity
+            charges += option_order_charges(quote.close, quantity, bought)
+    strikes = [strike for spread in spreads for strike in (spread.low, spread.high)]
+    worst = min(sum(spread.at_expiry(x) for spread in spreads) for x in strikes)
+    planned_loss = cost - worst * quantity
     if planned_loss > s.max_trade_loss:
         return "over the loss limit"
-    charges = option_order_charges(paid, quantity, True)
-    charges += option_order_charges(received, quantity, False)
-    return Trade(
-        direction, kind, expiry, long_strike, short_strike, quantity, day,
-        planned_loss, charges,
-    )
+    return Trade(wants, spreads, expiry, quantity, day, cost, planned_loss, charges)
+
+
+def _value(chain: Chain, trade: Trade) -> tuple[float, int] | None:
+    """Rupee value of the open trade and the lowest volume behind it."""
+    priced = [spread_price(chain, trade.expiry, spread) for spread in trade.spreads]
+    if None in priced:
+        return None
+    return sum(value for value, _ in priced) * trade.quantity, min(v for _, v in priced)
 
 
 def _close(
     trade: Trade, chain: Chain, value: float, volume: int, day: date, nifty: float,
     reason: str, s: Settings,
 ) -> Trade:
-    long_q = find_quote(chain, trade.expiry, trade.long_strike, trade.kind)
-    short_q = find_quote(chain, trade.expiry, trade.short_strike, trade.kind)
-    long_price = long_q.close if long_q else value
-    short_price = short_q.close if short_q else 0.0
-    slip = _slip(long_price, nifty, s) + _slip(short_price, nifty, s)
-    charges = option_order_charges(long_price, trade.quantity, False)
-    charges += option_order_charges(short_price, trade.quantity, True)
+    charges = trade.entry_charges
+    for spread in trade.spreads:
+        for strike, bought in spread.orders:
+            quote = find_quote(chain, trade.expiry, strike, spread.kind)
+            price = quote.close if quote else 0.0
+            value -= _slip(price, nifty, s) * trade.quantity
+            charges += option_order_charges(price, trade.quantity, not bought)
     return replace(
         trade,
         closed=day,
         reason=reason,
-        gross=(value - slip) * trade.quantity - trade.planned_loss,
-        charges=trade.entry_charges + charges,
+        gross=value - trade.cost,
+        charges=charges,
         thin_exit=volume < s.min_volume,
     )
+
+
+def _latest(days: list[date], closes: dict[date, float], before: date) -> list[float]:
+    end = bisect_left(days, before)
+    return [closes[d] for d in days[max(0, end - HISTORY_DAYS):end]]
 
 
 def run(
@@ -178,10 +227,12 @@ def run(
     load_chain: Callable[[date], Chain],
     nifty: dict[date, float],
     settings: Settings = Settings(),
+    vix: dict[date, float] | None = None,
 ) -> Result:
-    """`days` are the trading days to simulate; `nifty` holds earlier closes too."""
+    """`days` are the trading days to simulate; `nifty` and `vix` hold earlier closes too."""
     s, result = settings, Result(settings)
-    index_days = sorted(nifty)
+    vix = vix or {}
+    index_days, vix_days = sorted(nifty), sorted(vix)
     trade: Trade | None = None
     realised, month, month_loss = 0.0, None, 0.0
 
@@ -196,13 +247,14 @@ def run(
             month, month_loss = (day.year, day.month), 0.0
 
         # Only closes from before today decide what to do today.
-        before = bisect_left(index_days, day)
-        known = [nifty[d] for d in index_days[max(0, before - s.trend_days):before]]
-        want = s.direction or _trend(known, s.trend_days)
+        market = Market(
+            _latest(index_days, nifty, day), _latest(vix_days, vix, day)
+        )
+        wants = s.rule(market)
 
         open_value = 0.0
         if trade:
-            priced = spread_price(chain, trade)
+            priced = _value(chain, trade)
             if priced is None:
                 if (day - trade.expiry).days > 4:
                     raise RuntimeError(f"No closing price found for {trade}")
@@ -211,23 +263,23 @@ def run(
             reason = ""
             if (trade.expiry - day).days <= s.exit_days:
                 reason = "near expiry"
-            elif want and want != trade.direction:
-                reason = "trend changed"
+            elif s.follow_rule and wants is not None and wants != trade.wants:
+                reason = "rule changed"
             if reason:
-                level = nifty.get(day, known[-1])
+                level = nifty.get(day, market.closes[-1])
                 done = _close(trade, chain, *priced, day, level, reason, s)
                 result.trades.append(done)
                 realised += done.net
                 month_loss -= done.net
                 trade = None
             else:
-                open_value = priced[0] * trade.quantity - trade.planned_loss - trade.entry_charges
+                open_value = priced[0] - trade.cost - trade.entry_charges
 
-        if not trade and want and day in nifty:
+        if not trade and wants and day in nifty:
             if month_loss >= s.max_month_loss:
                 skip("monthly loss limit")
             else:
-                opened = _open(chain, day, nifty[day], want, s)
+                opened = _open(chain, day, nifty[day], wants, s)
                 if isinstance(opened, str):
                     skip(opened)
                 else:
