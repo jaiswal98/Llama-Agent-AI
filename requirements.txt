@@ -6,3 +6,4 @@ pydantic==2.11.9
 faiss-cpu==1.16.1
 sentence-transformers==6.3.0
 numpy==2.3.5
+tzdata==2026.6

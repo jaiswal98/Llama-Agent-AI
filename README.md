@@ -15,6 +15,8 @@ Markdown Support: Preserves formatting in AI responses (bullet points, bold text
 
 Open-Source & Local: Runs locally using Ollama LLM, ensuring privacy and offline usage.
 
+Market Prices: When a question names a symbol, the reply shows its last daily close with the date, moving averages (SMA 20/50/200, EMA 20) and RSI 14. The model gets the same figures.
+
 **Tech Stack**
 
 Backend: FastAPI, Pydantic, Requests
@@ -34,6 +36,8 @@ pip install -r requirements.txt
 ollama pull llama3.2:1b
 uvicorn run_app_new:app
 ```
+
+To run the version without documents, use `run_app_old:app` instead.
 
 Then open http://localhost:8000. Ollama must be running for the chatbot to reply. Once you have added documents, the first start downloads a small embedding model (`all-MiniLM-L6-v2`), so it needs an internet connection.
 
@@ -64,3 +68,26 @@ Trading enthusiasts and learners
 Educational platforms for stock/crypto strategies
 
 Developers experimenting with LLM-powered chatbots
+
+**Market Data**
+
+Name a symbol in your question. Type tickers in capitals, or put `$` in front.
+
+- NSE India: `TCS`, `BAJAJ-AUTO`
+- BSE India: `TCS.BO`
+- US: `AAPL.US`
+- Indices, crypto and forex: `^NSEI`, `BTC-USD`, `EURUSD=X`, or a common name such as nifty or bitcoin
+
+Prices are daily closes from Yahoo Finance, not live quotes. They need no key, but Yahoo doesn't officially support this endpoint and it can stop working without notice.
+
+Two environment variables change the defaults:
+
+- `DEFAULT_SYMBOL_SUFFIX` is added to plain tickers. The default is `.NS`, which means NSE India. Set it to an empty value for US stocks.
+- `PRICE_SOURCE` picks the data source. Only `yahoo` exists so far. To add another, write a class in `market_data.py` and list it in `PRICE_SOURCES`.
+
+**Test**
+
+```
+pip install -r requirements-dev.txt
+python -m pytest
+```
