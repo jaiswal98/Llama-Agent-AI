@@ -1,10 +1,9 @@
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
-import requests
-import json
+from chat_support import add_to_history, generate, get_history, get_session_id
 from market_context import build_market_context
 from market_data import get_price_source
 from rag_helper import TradingKnowledgeBase
@@ -19,9 +18,6 @@ kb = TradingKnowledgeBase()
 
 price_source = get_price_source()
 
-# Chat memory
-chat_history = []
-
 class ChatRequest(BaseModel):
     model: str = "llama3.2:1b"
     messages: list
@@ -29,12 +25,15 @@ class ChatRequest(BaseModel):
 
 @app.get("/", response_class=HTMLResponse)
 async def homepage(request: Request):
-    return templates.TemplateResponse("index.html", {"request": request})
+    page = templates.TemplateResponse("index.html", {"request": request})
+    get_session_id(request, page)  # sets the cookie before the first message
+    return page
 
 
 @app.post("/v1/chat/completions")
-async def chat_completion(request: ChatRequest):
-    global chat_history
+async def chat_completion(request: ChatRequest, http_request: Request, response: Response):
+    session_id = get_session_id(http_request, response)
+    chat_history = get_history(session_id)
 
     # Get user message
     user_message = request.messages[-1]["content"]
@@ -66,22 +65,13 @@ async def chat_completion(request: ChatRequest):
     prompt += "assistant:"
 
     # Send to Local Llama model
-    response = requests.post(
-        "http://localhost:11434/api/generate",
-        json={"model": request.model, "prompt": prompt},
-        stream=True,
-    )
+    output_text = market.add_to_reply(generate(request.model, prompt))
 
-    output_text = ""
-    for line in response.iter_lines():
-        if line:
-            data = json.loads(line)
-            if "response" in data:
-                output_text += data["response"]
-
-    output_text = market.add_to_reply(output_text)
-
-    chat_history.append({"role": "assistant", "content": output_text})
+    # Saved only after a reply, so a failed question is not kept
+    add_to_history(session_id, [
+        {"role": "user", "content": user_message},
+        {"role": "assistant", "content": output_text},
+    ])
 
     # Final Answer
     return {

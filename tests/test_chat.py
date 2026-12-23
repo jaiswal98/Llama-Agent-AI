@@ -1,5 +1,4 @@
 import importlib
-import json
 import sys
 import types
 from datetime import date, timedelta
@@ -30,15 +29,14 @@ def chat(request, monkeypatch):
     monkeypatch.setitem(sys.modules, "rag_helper", helper)
 
     app = importlib.import_module(request.param)
-    monkeypatch.setattr(app, "chat_history", [])
     monkeypatch.setattr(app, "price_source", FakePrices())
     prompts = []
 
-    def fake_ollama(url, json, stream):
-        prompts.append(json["prompt"])
-        return types.SimpleNamespace(iter_lines=lambda: [_line("Model "), _line("answer")])
+    def fake_generate(model, prompt):
+        prompts.append(prompt)
+        return "Model answer"
 
-    monkeypatch.setattr(app.requests, "post", fake_ollama)
+    monkeypatch.setattr(app, "generate", fake_generate)
     client = TestClient(app.app)
 
     def ask(text):
@@ -47,10 +45,6 @@ def chat(request, monkeypatch):
         return reply["choices"][0]["message"]["content"], prompts[-1]
 
     return ask
-
-
-def _line(text):
-    return json.dumps({"response": text}).encode()
 
 
 def test_symbol_question_uses_fetched_prices(chat):
