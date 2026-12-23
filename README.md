@@ -92,11 +92,14 @@ The `backtest` package tests one set of rules on NSE's free end-of-day option pr
 ```
 python -m backtest download
 python -m backtest run
+python -m backtest compare
 ```
 
 The first download covers 2015 to today. It takes about half an hour and is kept in `market_cache/` (set `NSE_CACHE_DIR` to move it). Later downloads fetch only new days.
 
 The rules buy a Nifty option near the current level and sell one about 0.8% further away, so the most a trade can lose is the price paid plus costs. They bet on a rise when Nifty is above its 50-day average and on a fall when it is below. They use the first monthly expiry at least 25 days away, and close 7 days before it or when the trend changes. A decision made on one day's close is traded at the next day's close.
+
+`compare` judges a second set of 16 rule versions, on 2015 to 2021 only, against a pass mark written in `backtest/rules.py` before they were run. As of December 2026, none of the 25 versions tried has passed. If you add more, raise `LUCK_BAR` to match, because trying more rules makes a lucky result more likely.
 
 - Results from 2022 onwards are hidden unless you add `--final-check`. Change the rules only by looking at the earlier years, or the check stops meaning anything.
 - `--trades FILE` writes every trade to a CSV file.
