@@ -3,10 +3,12 @@ python -m backtest run         test the first rule and its variations
 python -m backtest compare     test the second round of rules, 2015 to 2021 only
 python -m backtest published   test methods published by well-known traders, same years
 python -m backtest download-stocks    fetch NSE's daily share prices
-python -m backtest stocks      test the stock rules, 2015 to 2021 only"""
+python -m backtest stocks      test the stock rules, 2015 to 2021 only
+python -m backtest paper       bring the pretend-money account up to date"""
 
 import argparse
 import csv
+import json
 import math
 from bisect import bisect_right
 from collections import Counter
@@ -19,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
-from backtest import stock_data
+from backtest import paper, stock_data
 from backtest.engine import Result, Settings, Trade, run, summarise
 from backtest.nse_data import CACHE_DIR, download, load_day
 from backtest.rules import (
@@ -149,6 +151,31 @@ def compare(start: date, end: date, rules: dict, luck_bar: float) -> None:
             print(f"{'':<4}days without a trade: {normal.skipped}")
 
 
+def _nifty_on(days: list[date]) -> np.ndarray:
+    """Nifty's close on each day, or the latest one on the few days Yahoo leaves blank."""
+    index = index_closes("^NSEI", days[0] - timedelta(days=30))
+    known = sorted(index)
+    return np.array([index[known[bisect_right(known, d) - 1]] for d in days])
+
+
+def update_paper(folder: Path) -> None:
+    now = datetime.now(paper.INDIA)
+    account = folder / "account.json"
+    begun = now.date()
+    if account.exists():
+        begun = date.fromisoformat(json.loads(account.read_text())["starts_after"])
+    days = [begun - paper.HISTORY + timedelta(days=n)
+            for n in range((now.date() - begun + paper.HISTORY).days + 1)]
+    results = download(days[0], days[-1], stock_data.download_day)
+    if results.get("failed"):
+        raise SystemExit(f"Could not download {results['failed']}. Run it again later.")
+    panel = load_panel([d for d in days if stock_data.cache_path(d).exists()])
+    done = paper.update(folder, panel, _nifty_on(panel.days), now)
+    print(done.report)
+    if done.problems:
+        raise SystemExit("Problems found: " + " ".join(done.problems))
+
+
 def _stock_run(job: tuple) -> StockResult:
     panel, nifty, rule, start, end, options = job
     return run_stocks(panel, nifty, rule, start, end, **options)
@@ -162,10 +189,7 @@ def compare_stocks(start: date, end: date, final_check: bool) -> None:
     if not days:
         raise SystemExit("No prices yet. Run: python -m backtest download-stocks")
     panel = load_panel(days)
-    index = index_closes("^NSEI", first_file - timedelta(days=30))
-    known = sorted(index)
-    # Use the latest close on the few days Yahoo leaves blank.
-    nifty = np.array([index[known[bisect_right(known, d) - 1]] for d in panel.days])
+    nifty = _nifty_on(panel.days)
     building_end = min(last, CHECK_FROM - timedelta(days=1))
 
     def line(name: str, result: StockResult, extra: str = "") -> str:
@@ -281,7 +305,7 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=[
         "download", "run", "compare", "published", "download-stocks",
-        "stocks",
+        "stocks", "paper",
     ])
     parser.add_argument("--start", type=date.fromisoformat, default=START)
     parser.add_argument("--end", type=date.fromisoformat, default=date.today())
@@ -289,6 +313,8 @@ def main() -> None:
                         help="also show the years kept aside; for stocks, only for "
                              "the best shortlisted rule")
     parser.add_argument("--trades", type=Path, help="write the trades to this CSV file")
+    parser.add_argument("--folder", type=Path, default=Path("market_cache/paper"),
+                        help="where the pretend-money account is kept")
     args = parser.parse_args()
     if args.command in ("download", "download-stocks"):
         if args.command == "download":
@@ -300,6 +326,8 @@ def main() -> None:
         print({name: len(days) for name, days in results.items()})
         if results.get("failed"):
             raise SystemExit(f"Run it again to retry: {results['failed']}")
+    elif args.command == "paper":
+        update_paper(args.folder)
     elif args.command == "stocks":
         compare_stocks(args.start, args.end, args.final_check)
     elif args.command == "compare":

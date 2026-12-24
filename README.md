@@ -123,6 +123,17 @@ One version passed on 2015 to 2021: holding the 10 stocks whose prices moved lea
 - Dividends are left out of both the stocks and Nifty. Income tax and Groww's API fee are not included.
 - An opening price more than 22% below the last close is read as a split or bonus issue. Two demergers are listed by hand in `stock_engine.py`.
 
+**Paper Trading**
+
+`.github/workflows/paper-trading.yml` runs the calmest-stocks rule every trading day with Rs 100,000 of pretend money. It runs on GitHub, so your computer can be off. It places no real orders and uses no broker login.
+
+- Each evening it writes down the orders for the next trading day, before that day's prices exist. The next evening it fills them at the real opening price and checks that they match.
+- The report is the `README.md` on the `paper-trading` branch, with every order in `orders.csv` and each day's value in `daily.csv`. That branch is created on the first run.
+- It stops placing orders after a loss of Rs 22,500.
+- If something goes wrong, the run fails and the report lists the problem. GitHub can email you about failed runs, depending on your notification settings.
+
+To try it on your computer, run `python -m backtest paper`. That keeps a separate account in `market_cache/paper`.
+
 **Test**
 
 ```

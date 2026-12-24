@@ -105,6 +105,16 @@ def load_panel(days: list[date], keep_rank: int = 120) -> Panel:
     return Panel([day for day, _ in loaded], names, opens, closes, turnover)
 
 
+@dataclass(frozen=True)
+class Order:
+    day: date
+    name: str
+    is_buy: bool
+    shares: float
+    price: float
+    cost: float  # charges and slippage
+
+
 @dataclass
 class StockResult:
     days: list[date] = field(default_factory=list)
@@ -113,6 +123,10 @@ class StockResult:
     costs: float = 0.0  # charges and slippage
     traded: float = 0.0  # rupees bought and sold
     stuck: int = 0  # sales that had to wait because the share didn't trade
+    orders: list[Order] = field(default_factory=list)
+    cash: float = 0.0
+    units: dict[int, float] = field(default_factory=dict)  # column -> split-adjusted shares
+    stopped: date | None = None  # when the loss limit was reached
 
 
 def most_traded(turnover: np.ndarray, count: int) -> np.ndarray:
@@ -123,49 +137,70 @@ def most_traded(turnover: np.ndarray, count: int) -> np.ndarray:
     return chosen & (typical > 0)
 
 
+def choose(
+    panel: Panel, nifty: np.ndarray, rule: StockRule, d: int, cash: float,
+    units: dict[int, float], universe: int = UNIVERSE,
+) -> list[int]:
+    """The companies to hold, best first, knowing only the panel's first `d` days."""
+    seen = panel.growth[:d]
+    score = rule.score(seen, nifty[:d]).astype(float)
+    score[~most_traded(panel.turnover[max(0, d - HALF_YEAR):d], universe)] = np.nan
+    slot = (cash + sum(n * seen[-1, c] for c, n in units.items())) / rule.positions
+    # Shares are bought whole, so one costing more than a slot is passed over.
+    affordable = seen[-1] * panel.split[d - 1] <= slot
+    affordable[list(units)] = True
+    score[~affordable] = np.nan
+    ranked = [int(c) for c in np.argsort(-score, kind="stable") if not np.isnan(score[c])]
+    return ranked[:rule.positions]
+
+
+def whole_shares(money: float, price: float) -> int:
+    """How many shares `money` buys, leaving room for costs."""
+    return max(math.floor(money * 0.995 / price - 25 / price), 0)
+
+
 def run_stocks(
     panel: Panel, nifty: np.ndarray, rule: StockRule, start: date, end: date,
     capital: float = 100_000, slippage: float = 0.001, universe: int = UNIVERSE,
+    max_loss: float | None = None,
 ) -> StockResult:
-    """`nifty` holds a close for each of the panel's days."""
+    """`nifty` holds a close for each of the panel's days. After a loss of `max_loss`
+    rupees at a close, no more orders are placed."""
     result = StockResult()
     cash, units, paid = capital, {}, {}  # units are split-adjusted shares
     leaving: set[int] = set()
     entering: list[int] = []
 
-    def fill(value: float, is_buy: bool) -> float:
-        """Cash that changes hands for shares worth `value` at the opening price."""
+    def fill(day: date, c: int, shares: float, price: float, is_buy: bool) -> float:
+        """Cash that changes hands for an order at the opening price."""
+        value = shares * price
         cost = value * slippage + delivery_order_charges(value, is_buy)
         result.costs += cost
         result.traded += value
+        result.orders.append(Order(day, panel.names[c], is_buy, shares, price, cost))
         return value + cost if is_buy else value - cost
 
     for d, day in enumerate(panel.days):
         if not start <= day <= end or d == 0:
             continue
-        seen, index = panel.growth[:d], nifty[:d]  # nothing from today
-        if day.month != panel.days[d - 1].month or not result.days:
-            score = rule.score(seen, index).astype(float)
-            score[~most_traded(panel.turnover[max(0, d - HALF_YEAR):d], universe)] = np.nan
-            slot = (cash + sum(n * seen[-1, c] for c, n in units.items())) / rule.positions
-            price = seen[-1] * panel.split[d - 1]
-            # Shares are bought whole, so one costing more than a slot is passed over.
-            affordable = price <= slot
-            affordable[list(units)] = True
-            score[~affordable] = np.nan
-            ranked = [int(c) for c in np.argsort(-score, kind="stable") if not np.isnan(score[c])]
-            wanted = ranked[:rule.positions]
+        if max_loss is not None and not result.stopped and result.equity:
+            if result.equity[-1] <= capital - max_loss:
+                result.stopped = result.days[-1]
+        if result.stopped:
+            leaving, entering = set(), []
+        elif day.month != panel.days[d - 1].month or not result.days:
+            wanted = choose(panel, nifty, rule, d, cash, units, universe)
             leaving = set(units) - set(wanted)
             entering = [c for c in wanted if c not in units]
-        if rule.sell_below_average and units:
-            falling = ~above_average(seen)
+        if rule.sell_below_average and units and not result.stopped:
+            falling = ~above_average(panel.growth[:d])
             leaving |= {c for c in units if falling[c]}
 
         for c in sorted(leaving):
             if np.isnan(panel.open[d, c]):
                 result.stuck += 1
                 continue
-            got = fill(units.pop(c) * panel.open[d, c] / panel.split[d, c], False)
+            got = fill(day, c, units.pop(c) / panel.split[d, c], panel.open[d, c], False)
             cash += got
             result.closed.append((day, panel.names[c], got - paid.pop(c)))
             leaving = leaving - {c}
@@ -177,17 +212,17 @@ def run_stocks(
                 price = panel.open[d, c]
                 if np.isnan(price):
                     continue
-                # Leave room for costs, and never spend more than the cash in hand.
-                shares = math.floor(min(slot, cash) * 0.995 / price - 25 / price)
+                shares = whole_shares(min(slot, cash), price)
                 if shares < 1:
                     continue
-                spent = fill(shares * price, True)
+                spent = fill(day, c, shares, price, True)
                 cash -= spent
                 units[c], paid[c] = shares * panel.split[d, c], spent
             entering = []
 
         result.days.append(day)
         result.equity.append(cash + sum(n * panel.growth[d, c] for c, n in units.items()))
+    result.cash, result.units = cash, units
     return result
 
 
