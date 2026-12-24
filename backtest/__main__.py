@@ -4,6 +4,7 @@ python -m backtest compare     test the second round of rules, 2015 to 2021 only
 python -m backtest published   test methods published by well-known traders, same years
 python -m backtest download-stocks    fetch NSE's daily share prices
 python -m backtest stocks      test the stock rules, 2015 to 2021 only
+python -m backtest intraday    test same-day stock trades, without the later years
 python -m backtest paper       bring the pretend-money account up to date"""
 
 import argparse
@@ -12,7 +13,7 @@ import json
 import math
 from bisect import bisect_right
 from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -21,7 +22,7 @@ from pathlib import Path
 import numpy as np
 import requests
 
-from backtest import paper, stock_data
+from backtest import intraday, paper, stock_data
 from backtest.engine import Result, Settings, Trade, run, summarise
 from backtest.nse_data import CACHE_DIR, download, load_day
 from backtest.rules import (
@@ -176,6 +177,48 @@ def update_paper(folder: Path) -> None:
         raise SystemExit("Problems found: " + " ".join(done.problems))
 
 
+def compare_intraday() -> None:
+    """Shows only the first years. The later ones stay unseen for one final check."""
+    files = sorted(stock_data.CACHE_DIR.glob("*/*.csv.gz"))
+    days = [date.fromisoformat(f.name[:10]) for f in files]
+    if not days:
+        raise SystemExit("No prices yet. Run: python -m backtest download-stocks")
+    print(f"{'Rule':40}{'Trades':>7}{'No costs':>11}{'Net':>11}{'1st half':>11}"
+          f"{'2nd half':>11}{'Worst fall':>11}{'Luck':>6}")
+    for halves, names in (
+        (intraday.OPENING_HALVES, intraday.OPENING_RULES),
+        (intraday.HOURLY_HALVES, intraday.HOURLY_RULES),
+    ):
+        first, middle, end = halves
+        panel = load_panel([d for d in days if first - timedelta(days=300) <= d < end])
+        tested = [d for d in panel.days if d >= first]
+        hourly = names is intraday.HOURLY_RULES
+        if hourly:
+            used = set()
+            for d, day in enumerate(panel.days):
+                if day >= first:
+                    used.update(np.flatnonzero(intraday.eligible(panel, d)))
+            symbols = [panel.names[c] for c in sorted(used)]
+            with ThreadPoolExecutor(4) as pool:
+                bars = dict(zip(symbols, pool.map(intraday.hourly_bars, symbols)))
+            missing = [s for s in symbols if not bars[s]]
+            print(f"Hourly prices for {len(symbols) - len(missing)} of {len(symbols)} "
+                  f"stocks. Missing: {', '.join(missing) or 'none'}.")
+            tested = [d for d in tested if any(d in b for b in bars.values())]
+        print(f"{tested[0]} to {tested[-1]}, {len(tested)} days")
+        for name in names:
+            for n in intraday.POSITIONS:
+                if hourly:
+                    trades = intraday.hourly_trades(panel, bars, name, n, first, end)
+                else:
+                    trades = intraday.opening_trades(panel, name, n, first, end)
+                s = intraday.summarise(trades, tested, n, middle)
+                label = f"{name}, {n} stock{'s' if n > 1 else ''}"
+                print(f"{label:40}{s.trades:7}{s.before_costs:11,.0f}{s.net:11,.0f}"
+                      f"{s.halves[0]:11,.0f}{s.halves[1]:11,.0f}{s.max_fall:11,.0f}"
+                      f"{s.luck:6.1f}  {'PASSED' if s.passed else 'failed'}")
+
+
 def _stock_run(job: tuple) -> StockResult:
     panel, nifty, rule, start, end, options = job
     return run_stocks(panel, nifty, rule, start, end, **options)
@@ -305,7 +348,7 @@ def main() -> None:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=[
         "download", "run", "compare", "published", "download-stocks",
-        "stocks", "paper",
+        "stocks", "paper", "intraday",
     ])
     parser.add_argument("--start", type=date.fromisoformat, default=START)
     parser.add_argument("--end", type=date.fromisoformat, default=date.today())
@@ -326,6 +369,8 @@ def main() -> None:
         print({name: len(days) for name, days in results.items()})
         if results.get("failed"):
             raise SystemExit(f"Run it again to retry: {results['failed']}")
+    elif args.command == "intraday":
+        compare_intraday()
     elif args.command == "paper":
         update_paper(args.folder)
     elif args.command == "stocks":

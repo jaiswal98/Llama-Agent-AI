@@ -33,3 +33,15 @@ def delivery_order_charges(value: float, is_buy: bool) -> float:
     if not is_buy:
         fees += DEPOSITORY_PER_SALE
     return fees * (1 + GST) + value * (DELIVERY_STT + (DELIVERY_STAMP_ON_BUY if is_buy else 0))
+
+
+# Intraday trades (NSE). Shorting is allowed because the position closes the same day.
+INTRADAY_STT_ON_SALE = 0.00025
+INTRADAY_STAMP_ON_BUY = 0.00003
+
+
+def intraday_round_trip_charges(bought: float, sold: float) -> float:
+    """Charges in rupees for a buy and a sale of the given values on one day."""
+    fees = sum(min(max(value * 0.001, 5.0), 20.0) for value in (bought, sold))
+    fees += (bought + sold) * (DELIVERY_EXCHANGE + SEBI + DELIVERY_PROTECTION)
+    return fees * (1 + GST) + sold * INTRADAY_STT_ON_SALE + bought * INTRADAY_STAMP_ON_BUY
