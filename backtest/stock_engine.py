@@ -14,8 +14,12 @@ from backtest.stock_data import cache_path
 from backtest.stock_rules import HALF_YEAR, UNIVERSE, StockRule, above_average
 
 # An opening price this far from the last close is read as a split, bonus issue or
-# demerger, not as a real move. The holder is assumed to keep the full value.
-SPLIT_BELOW, SPLIT_ABOVE = 0.82, 1.25
+# demerger, not as a real move. The holder is assumed to keep the full value. Real
+# crashes can open 20% down, the daily limit for many shares, so the line is lower.
+SPLIT_BELOW, SPLIT_ABOVE = 0.78, 1.25
+# Demergers that the opening price doesn't show. Holders got shares in the parts, so
+# the day's fall wasn't a loss.
+DEMERGERS = {("ADANIENT", date(2015, 6, 3)), ("GRASIM", date(2017, 7, 19))}
 
 
 @dataclass
@@ -38,6 +42,10 @@ class Panel:
                 gap = self.open[d] / last
                 jumped = (gap < SPLIT_BELOW) | (gap > SPLIT_ABOVE)
             ratio[d, jumped] = gap[jumped]
+            for name, day in DEMERGERS:
+                if day == self.days[d] and name in self.names:
+                    c = self.names.index(name)
+                    ratio[d, c] = self.close[d, c] / last[c]
             last = np.where(np.isnan(self.close[d]), last, self.close[d])
         self.split = np.cumprod(ratio, axis=0)
         self.growth = self.close / self.split
