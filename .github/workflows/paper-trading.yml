@@ -1,0 +1,59 @@
+# Keeps the pretend-money account up to date. It places no real orders and needs no
+# passwords or keys. Results are saved on the `paper-trading` branch.
+name: Paper trading
+
+on:
+  schedule:
+    # Weekdays at 8:17 pm and 10:47 pm, then Tuesday to Saturday at 7:17 am (India time).
+    # The later two only matter if an earlier run failed or NSE published late.
+    - cron: "47 14 * * 1-5"
+    - cron: "17 17 * * 1-5"
+    - cron: "47 1 * * 2-6"
+  workflow_dispatch:
+  # A trial run that saves nothing, when this code changes.
+  pull_request:
+    paths: ["backtest/**", ".github/workflows/paper-trading.yml"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: paper-trading-${{ github.event_name == 'pull_request' && github.ref || 'live' }}
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install requests==2.32.5 numpy==2.3.5 tzdata==2026.6
+      - uses: actions/cache@v4
+        with:
+          path: market_cache/nse_stocks
+          key: nse-stocks-${{ github.run_id }}
+          restore-keys: nse-stocks-
+      - name: Get the saved account
+        if: github.event_name != 'pull_request'
+        run: |
+          if git ls-remote --exit-code origin refs/heads/paper-trading; then
+            git fetch --depth 1 origin paper-trading
+            git worktree add -B paper-trading record FETCH_HEAD
+          else
+            git worktree add --orphan -b paper-trading record
+          fi
+      - name: Update the account
+        run: python -m backtest paper --folder record
+      - name: Save the account
+        # Also when problems were found, so that the report shows them.
+        if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+        run: |
+          cd record
+          git add -A
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Paper account after $(TZ=Asia/Kolkata date +%F)"
+          git push origin paper-trading

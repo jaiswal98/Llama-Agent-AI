@@ -60,6 +60,13 @@ def test_a_split_is_not_a_loss_but_a_crash_is():
     assert panel.splits() == [(panel.days[2], "S0", 0.5)]
 
 
+def test_a_fall_to_the_daily_limit_is_real_and_a_listed_demerger_is_not(monkeypatch):
+    panel = make_panel([[100], [80], [80]])
+    assert panel.growth[:, 0].tolist() == [100, 80, 80]
+    monkeypatch.setattr(stock_engine, "DEMERGERS", {("S0", date(2020, 1, 2))})
+    assert make_panel([[100], [80], [84]]).growth[:, 0] == pytest.approx([100, 100, 105])
+
+
 def test_links_a_company_through_a_new_name_and_a_new_code(tmp_path, monkeypatch):
     monkeypatch.setattr(stock_engine, "cache_path", lambda day: cache_path(day, tmp_path))
     days = [date(2020, 1, d) for d in (1, 2, 3, 4)]

@@ -31,6 +31,7 @@ class Settings:
     slippage: float = 0.003  # share of the option price lost on each order
     min_slippage: float = 0.00002  # and at least this share of Nifty (0.5 at 25,000)
     min_volume: int = 100  # contracts traded that day in both options, to open
+    take_profit: float | None = None  # close after this share of the possible profit
     max_trade_loss: float = 7_500
     max_month_loss: float = 15_000
 
@@ -75,6 +76,7 @@ class Trade:
     opened: date
     cost: float  # rupee value of the spreads when opened, with slippage
     planned_loss: float  # the most it can lose at expiry, before charges
+    best_profit: float  # the most it can make at expiry, before charges
     entry_charges: float
     closed: date | None = None
     reason: str = ""
@@ -181,11 +183,15 @@ def _open(
             cost += _slip(quote.close, nifty, s) * quantity
             charges += option_order_charges(quote.close, quantity, bought)
     strikes = [strike for spread in spreads for strike in (spread.low, spread.high)]
-    worst = min(sum(spread.at_expiry(x) for spread in spreads) for x in strikes)
+    payoffs = [sum(spread.at_expiry(x) for spread in spreads) for x in strikes]
+    worst = min(payoffs)
     planned_loss = cost - worst * quantity
     if planned_loss > s.max_trade_loss:
         return "over the loss limit"
-    return Trade(wants, spreads, expiry, quantity, day, cost, planned_loss, charges)
+    best_profit = max(payoffs) * quantity - cost
+    return Trade(
+        wants, spreads, expiry, quantity, day, cost, planned_loss, best_profit, charges
+    )
 
 
 def _value(chain: Chain, trade: Trade) -> tuple[float, int] | None:
@@ -235,6 +241,7 @@ def run(
     index_days, vix_days = sorted(nifty), sorted(vix)
     trade: Trade | None = None
     realised, month, month_loss = 0.0, None, 0.0
+    last_profit = 0.0  # of the open trade at the previous close
 
     def skip(reason: str) -> None:
         result.skipped[reason] = result.skipped.get(reason, 0) + 1
@@ -265,6 +272,8 @@ def run(
                 reason = "near expiry"
             elif s.follow_rule and wants is not None and wants != trade.wants:
                 reason = "rule changed"
+            elif s.take_profit and last_profit >= s.take_profit * trade.best_profit:
+                reason = "took profit"
             if reason:
                 level = nifty.get(day, market.closes[-1])
                 done = _close(trade, chain, *priced, day, level, reason, s)
@@ -273,7 +282,8 @@ def run(
                 month_loss -= done.net
                 trade = None
             else:
-                open_value = priced[0] - trade.cost - trade.entry_charges
+                last_profit = priced[0] - trade.cost
+                open_value = last_profit - trade.entry_charges
 
         if not trade and wants and day in nifty:
             if month_loss >= s.max_month_loss:
@@ -283,7 +293,7 @@ def run(
                 if isinstance(opened, str):
                     skip(opened)
                 else:
-                    trade = opened
+                    trade, last_profit = opened, 0.0
                     open_value = -trade.entry_charges
         result.equity.append((day, realised + open_value))
     return result
