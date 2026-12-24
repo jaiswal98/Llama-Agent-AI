@@ -93,19 +93,35 @@ The `backtest` package tests one set of rules on NSE's free end-of-day option pr
 python -m backtest download
 python -m backtest run
 python -m backtest compare
+python -m backtest published
 ```
 
 The first download covers 2015 to today. It takes about half an hour and is kept in `market_cache/` (set `NSE_CACHE_DIR` to move it). Later downloads fetch only new days.
 
 The rules buy a Nifty option near the current level and sell one about 0.8% further away, so the most a trade can lose is the price paid plus costs. They bet on a rise when Nifty is above its 50-day average and on a fall when it is below. They use the first monthly expiry at least 25 days away, and close 7 days before it or when the trend changes. A decision made on one day's close is traded at the next day's close.
 
-`compare` judges a second set of 16 rule versions, on 2015 to 2021 only, against a pass mark written in `backtest/rules.py` before they were run. As of December 2026, none of the 25 versions tried has passed. If you add more, raise `LUCK_BAR` to match, because trying more rules makes a lucky result more likely.
+`compare` judges a second set of 16 rule versions, on 2015 to 2021 only, against a pass mark written in `backtest/rules.py` before they were run. `published` does the same for 6 versions of methods that well-known traders have written about, with the loss capped. As of December 2026, none of the 31 versions tried has passed. If you add more, raise the bar for luck to match, because trying more rules makes a lucky result more likely.
 
 - Results from 2022 onwards are hidden unless you add `--final-check`. Change the rules only by looking at the earlier years, or the check stops meaning anything.
 - `--trades FILE` writes every trade to a CSV file.
 - Every trade is sized like one lot today (65 x 200 points) and pays Groww's charges as of December 2026.
 - Slippage is an assumption: 0.3% of each option's price. The report also shows 1%.
 - The daily files hold each option's last trade, which may be hours old for options far from Nifty's level. The backtest uses the better traded of the matching call and put spreads to avoid false profits.
+
+**Backtesting Large Stocks**
+
+```
+python -m backtest download-stocks
+python -m backtest stocks
+```
+
+This tests 12 versions of six rules that hold large NSE stocks for weeks or months. Each month the stock list is rebuilt from the 50 most traded shares of the previous half year, so companies that later failed are included. The rules and pass mark are in `backtest/stock_rules.py`.
+
+One version passed on 2015 to 2021: holding the 10 stocks whose prices moved least over the past year. Its one final check, `--final-check` on 2022 to 23 December 2026, gave 8.9% a year against 7.7% for Nifty. That lead is small enough to be luck. The final check is now used up, so later changes to the rule can't be proven on those years.
+
+- Trades happen at the next day's opening price, with Groww's delivery charges and 0.1% slippage.
+- Dividends are left out of both the stocks and Nifty. Income tax and Groww's API fee are not included.
+- An opening price more than 22% below the last close is read as a split or bonus issue. Two demergers are listed by hand in `stock_engine.py`.
 
 **Test**
 
