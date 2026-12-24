@@ -15,7 +15,8 @@ from backtest.engine import (
 )
 from backtest.nse_data import Quote, file_url, load_day, parse_bhavcopy
 from backtest.rules import (
-    DOWN, UP, Market, Want, always, buy_after_fall, expect_big_move, follow_trend,
+    DOWN, UP, Market, Want, always, breakout, buy_after_fall, normal_range,
+    range_when_calm, expect_big_move, follow_trend,
     only_above_average, stay_in_range,
 )
 
@@ -275,3 +276,41 @@ def test_rules():
     assert expect_big_move(Market(flat, calm), 0.2) == (Want(UP), Want(DOWN))
     assert expect_big_move(Market(flat, tense), 0.2) == ()
     assert expect_big_move(Market(flat, []), 0.2) is None
+
+
+def test_published_rules():
+    calm, tense = Market([100.0], [14.0]), Market([100.0], [16.0])
+    assert range_when_calm(calm, 0.015, 15) == (Want(UP, 0.015), Want(DOWN, 0.015))
+    assert range_when_calm(tense, 0.015, 15) == ()
+    up, down = normal_range(tense)
+    assert (up.direction, down.direction) == (UP, DOWN)
+    assert up.away == down.away == pytest.approx(0.16 * math.sqrt(45 / 365))
+
+    flat = [100.0, 101.0] * 15
+    assert breakout(Market(flat, []), 20, 10) == ()
+    assert breakout(Market(flat[:20], []), 20, 10) is None
+    assert breakout(Market([*flat, 102.0], []), 20, 10) == (Want(UP),)
+    assert breakout(Market([*flat, 102.0, 101.0], []), 20, 10) == (Want(UP),)
+    # Under the 10-day low is an exit; under the 20-day low is a new trade downwards.
+    rising = [100.0 + n for n in range(30)]
+    assert breakout(Market([*rising, 115.0], []), 20, 10) == ()
+    assert breakout(Market([*rising, 105.0], []), 20, 10) == (Want(DOWN),)
+
+
+def test_takes_profit_the_day_after_reaching_the_target():
+    days, chain, nifty = market([10000] * 70)
+    days = [d for d in days if d <= EXPIRY]
+    s = replace(
+        NO_COSTS, rule=partial(stay_in_range, away=0.03), follow_rule=False, exit_days=0,
+        take_profit=0.5,
+    )
+    trade = run(days, chain, nifty, s).trades[0]
+    assert trade.reason == "took profit"
+
+    def profit(day):
+        prices = chain(day)
+        worth = sum(spread_price(prices, EXPIRY, spread)[0] for spread in trade.spreads)
+        return worth * trade.quantity - trade.cost
+
+    reached = next(d for d in days if d >= trade.opened and profit(d) >= trade.best_profit / 2)
+    assert trade.closed == reached + timedelta(days=1)

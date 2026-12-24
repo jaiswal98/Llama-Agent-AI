@@ -1,6 +1,7 @@
 """python -m backtest download    fetch NSE's daily files (about half an hour the first time)
 python -m backtest run         test the first rule and its variations
 python -m backtest compare     test the second round of rules, 2015 to 2021 only
+python -m backtest published   test methods published by well-known traders, same years
 python -m backtest download-stocks    fetch NSE's daily share prices
 python -m backtest stocks      test the stock rules, 2015 to 2021 only"""
 
@@ -22,7 +23,8 @@ from backtest import stock_data
 from backtest.engine import Result, Settings, Trade, run, summarise
 from backtest.nse_data import CACHE_DIR, download, load_day
 from backtest.rules import (
-    DOWN, LUCK_BAR, MAX_FALL, MIN_TRADES, SECOND_ROUND, UP, Want, always, follow_trend,
+    DOWN, LUCK_BAR, MAX_FALL, MIN_TRADES, SECOND_ROUND, THIRD_LUCK_BAR, THIRD_ROUND, UP,
+    Want, always, follow_trend,
 )
 from backtest.stock_engine import (
     StockResult, load_panel, luck_score, run_stocks, summarise_equity,
@@ -107,7 +109,7 @@ def _describe(trade: Trade) -> str:
     )
 
 
-def _failures(trades: list[Trade], costly: list[Trade]) -> list[str]:
+def _failures(trades: list[Trade], costly: list[Trade], luck_bar: float) -> list[str]:
     """The parts of the pass mark in rules.py that a rule misses."""
     s = summarise(trades)
     early = sum(t.net for t in trades if t.opened < HALVES)
@@ -118,29 +120,30 @@ def _failures(trades: list[Trade], costly: list[Trade]) -> list[str]:
         "loss 2019-21": late > 0,
         "loss at 1% slippage": sum(t.net for t in costly) > 0,
         "deep fall": s.max_fall <= MAX_FALL,
-        "may be luck": s.margin > 0 and s.average / (s.margin / 1.96) >= LUCK_BAR,
+        "may be luck": s.margin > 0 and s.average / (s.margin / 1.96) >= luck_bar,
     }
     return [name for name, passed in checks.items() if not passed]
 
 
-def compare(start: date, end: date) -> None:
-    """Judge the second round of rules, on the building years only."""
+def compare(start: date, end: date, rules: dict, luck_bar: float) -> None:
+    """Judge a round of option rules, on the building years only."""
     days = cached_days(start, min(end, CHECK_FROM - timedelta(days=1)))
     if not days:
         raise SystemExit("No prices yet. Run: python -m backtest download")
     nifty = index_closes("^NSEI", start - timedelta(days=400))
     vix = index_closes("^INDIAVIX", start - timedelta(days=400))
     settings = [
-        replace(NARROW, rule=rule, follow_rule=follow) for rule, follow in SECOND_ROUND.values()
+        replace(NARROW, rule=rule, follow_rule=follow, **(other[0] if other else {}))
+        for rule, follow, *other in rules.values()
     ]
     costly = [replace(s, slippage=0.01) for s in settings]
     with ProcessPoolExecutor() as pool:
         results = list(pool.map(_run, [(s, days, nifty, vix) for s in settings + costly]))
     print(f"{days[0]} to {days[-1]}\n{HEADER}   t  misses")
-    for name, normal, dear in zip(SECOND_ROUND, results, results[len(settings):]):
+    for name, normal, dear in zip(rules, results, results[len(settings):]):
         s = summarise(normal.trades)
         score = s.average / (s.margin / 1.96) if s.margin else math.nan
-        missed = ", ".join(_failures(normal.trades, dear.trades)) or "nothing: PASSED"
+        missed = ", ".join(_failures(normal.trades, dear.trades, luck_bar)) or "nothing: PASSED"
         print(f"{_row(name, normal.trades)}{score:>5.1f}  {missed}")
         if normal.skipped:
             print(f"{'':<4}days without a trade: {normal.skipped}")
@@ -277,7 +280,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(prog="python -m backtest", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=[
-        "download", "run", "compare", "download-stocks", "stocks",
+        "download", "run", "compare", "published", "download-stocks",
+        "stocks",
     ])
     parser.add_argument("--start", type=date.fromisoformat, default=START)
     parser.add_argument("--end", type=date.fromisoformat, default=date.today())
@@ -299,7 +303,9 @@ def main() -> None:
     elif args.command == "stocks":
         compare_stocks(args.start, args.end, args.final_check)
     elif args.command == "compare":
-        compare(args.start, args.end)
+        compare(args.start, args.end, SECOND_ROUND, LUCK_BAR)
+    elif args.command == "published":
+        compare(args.start, args.end, THIRD_ROUND, THIRD_LUCK_BAR)
     else:
         report(args.start, args.end, args.final_check, args.trades)
 

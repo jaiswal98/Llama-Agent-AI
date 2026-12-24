@@ -6,6 +6,7 @@ an empty tuple to stay out, or None while it has too little history.
 
 from dataclasses import dataclass
 from functools import partial
+from math import sqrt
 
 UP, DOWN = 1, -1
 
@@ -78,6 +79,43 @@ def buy_after_fall(m: Market, fall: float, days: int = 5) -> Wants:
     return (Want(UP),) if m.closes[-1] / m.closes[-1 - days] - 1 <= -fall else ()
 
 
+def normal_range(m: Market, days: int = 45, only_high_vix: bool = False) -> Wants:
+    """Sell on both sides at the distance VIX says Nifty should stay within about two
+    times in three (one standard deviation)."""
+    if only_high_vix:
+        rank = _vix_rank(m.vix)
+        if rank is None or rank < 0.5:
+            return None if rank is None else ()
+    if not m.vix:
+        return None
+    away = m.vix[-1] / 100 * sqrt(days / 365)
+    return Want(UP, away), Want(DOWN, away)
+
+
+def range_when_calm(m: Market, away: float, vix_below: float) -> Wants:
+    if not m.vix:
+        return None
+    return (Want(UP, away), Want(DOWN, away)) if m.vix[-1] < vix_below else ()
+
+
+def breakout(m: Market, enter: int, leave: int) -> Wants:
+    """Follow a new high or low of `enter` days until the opposite one of `leave` days."""
+    if len(m.closes) <= enter:
+        return None
+    side = 0
+    for n in range(enter, len(m.closes)):
+        now, before = m.closes[n], m.closes[:n]
+        if side == UP and now < min(before[-leave:]):
+            side = 0
+        elif side == DOWN and now > max(before[-leave:]):
+            side = 0
+        if now > max(before[-enter:]):
+            side = UP
+        elif now < min(before[-enter:]):
+            side = DOWN
+    return (Want(side),) if side else ()
+
+
 # The second round of rules, fixed on 23 December 2026 before any of them was run.
 # Each has two settings. The bool says whether to close a trade early when the
 # rule no longer wants it; the others are held until a week before expiry.
@@ -111,3 +149,25 @@ SECOND_ROUND = {
 MIN_TRADES = 30
 MAX_FALL = 22_500
 LUCK_BAR = 2.9
+
+# The third round copies methods that well-known traders have published, fixed on 24
+# December 2026 before any was run. The published option-selling methods leave the sold
+# options uncovered. Here each one is covered 100 points further out, to cap the loss.
+#   - One standard deviation, about 45 days, close at half the possible profit: tastylive
+#   - Selling 1.5% either side while VIX is under 15: posted by Mitesh Patel for Bank
+#     Nifty weeklies; used here on Nifty's monthly options
+#   - 20-day and 55-day breakouts: the Turtle traders' two systems
+# Values are (rule, follow_rule, other settings).
+MONTH_AND_A_HALF = {"min_days": 35, "exit_days": 21, "take_profit": 0.5}
+THIRD_ROUND = {
+    "Normal range, half profit": (normal_range, False, MONTH_AND_A_HALF),
+    "Same, high VIX only": (partial(normal_range, only_high_vix=True), False, MONTH_AND_A_HALF),
+    "Within 1.5%, VIX under 15": (partial(range_when_calm, away=0.015, vix_below=15), False, {}),
+    "Same, half profit": (
+        partial(range_when_calm, away=0.015, vix_below=15), False, {"take_profit": 0.5},
+    ),
+    "20-day breakout": (partial(breakout, enter=20, leave=10), True, {}),
+    "55-day breakout": (partial(breakout, enter=55, leave=20), True, {}),
+}
+# 31 option rules tried in all, so the bar for luck goes up.
+THIRD_LUCK_BAR = 3.0
