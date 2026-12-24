@@ -17,3 +17,19 @@ def option_order_charges(price: float, quantity: int, is_buy: bool) -> float:
     fees = BROKERAGE_PER_ORDER + premium * (EXCHANGE + SEBI + INVESTOR_PROTECTION)
     tax = premium * (STAMP_ON_BUY if is_buy else STT_ON_SALE)
     return fees * (1 + GST) + tax
+
+# Groww's charges on delivery trades (NSE), from groww.in/pricing on the same date.
+DEPOSITORY_PER_SALE = 20.0
+DELIVERY_STT = 0.001
+DELIVERY_STAMP_ON_BUY = 0.00015
+DELIVERY_EXCHANGE = 0.0000307
+DELIVERY_PROTECTION = 0.000001
+
+
+def delivery_order_charges(value: float, is_buy: bool) -> float:
+    """Charges in rupees for buying or selling shares worth `value`."""
+    fees = min(max(value * 0.001, 5.0), 20.0)
+    fees += value * (DELIVERY_EXCHANGE + SEBI + DELIVERY_PROTECTION)
+    if not is_buy:
+        fees += DEPOSITORY_PER_SALE
+    return fees * (1 + GST) + value * (DELIVERY_STT + (DELIVERY_STAMP_ON_BUY if is_buy else 0))

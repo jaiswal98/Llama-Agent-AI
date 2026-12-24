@@ -15,6 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Callable
 
 import requests
 
@@ -70,14 +71,20 @@ def _cache_path(day: date, folder: Path) -> Path:
     return folder / f"{day:%Y}" / f"{day.isoformat()}.csv.gz"
 
 
-def _save(chain: Chain, path: Path) -> None:
+def _rows(chain: Chain) -> list[list]:
+    return [
+        [expiry.isoformat(), strike, kind, quote.close, quote.volume]
+        for (expiry, strike, kind), quote in chain.items()
+    ]
+
+
+def save_rows(fields: list[str], rows: list[list], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     partial = path.with_suffix(".part")
     with gzip.open(partial, "wt", newline="") as handle:
         writer = csv.writer(handle)
-        writer.writerow(FIELDS)
-        for (expiry, strike, kind), quote in chain.items():
-            writer.writerow([expiry.isoformat(), strike, kind, quote.close, quote.volume])
+        writer.writerow(fields)
+        writer.writerows(rows)
     partial.replace(path)
 
 
@@ -94,41 +101,49 @@ def load_day(day: date, folder: Path = CACHE_DIR) -> Chain:
         }
 
 
-def download_day(day: date, folder: Path = CACHE_DIR, attempts: int = 4) -> str:
+def fetch_day(
+    day: date, url: str, path: Path, fields: list[str],
+    to_rows: Callable[[str], list[list]], attempts: int = 4,
+) -> str:
     """Returns "cached", "saved", "no file" or "failed"."""
-    path = _cache_path(day, folder)
     if path.exists():
         return "cached"
     for attempt in range(attempts):
         if attempt:
             time.sleep(2**attempt)
         try:
-            response = requests.get(
-                file_url(day), headers={"User-Agent": "Mozilla/5.0"}, timeout=40
-            )
+            response = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=40)
             if response.status_code == 404:
-                # Today's file may just not be out yet, so don't remember it.
+                # A recent file may just not be out yet, so don't remember it.
                 if day < date.today() - timedelta(days=7):
-                    _save({}, path)
+                    save_rows(fields, [], path)
                 return "no file"
             response.raise_for_status()
             archive = zipfile.ZipFile(io.BytesIO(response.content))
-            text = archive.read(archive.namelist()[0]).decode()
-            chain = parse_bhavcopy(text)
-            if not chain:
-                raise ValueError("no Nifty options in the file")
-            _save(chain, path)
+            rows = to_rows(archive.read(archive.namelist()[0]).decode())
+            if not rows:
+                raise ValueError("nothing usable in the file")
+            save_rows(fields, rows, path)
             return "saved"
         except (requests.RequestException, zipfile.BadZipFile, ValueError, KeyError) as exc:
             logger.warning("%s attempt %d: %s", day, attempt + 1, exc)
     return "failed"
 
 
-def download(start: date, end: date, folder: Path = CACHE_DIR) -> dict[str, list[date]]:
+def download_day(day: date, folder: Path = CACHE_DIR) -> str:
+    return fetch_day(
+        day, file_url(day), _cache_path(day, folder), FIELDS,
+        lambda text: _rows(parse_bhavcopy(text)),
+    )
+
+
+def download(
+    start: date, end: date, one_day: Callable[[date], str] = download_day
+) -> dict[str, list[date]]:
     # Weekends are included because NSE holds a few special sessions on them.
     days = [start + timedelta(days=n) for n in range((end - start).days + 1)]
     results: dict[str, list[date]] = {}
     with ThreadPoolExecutor(max_workers=3) as pool:
-        for day, result in zip(days, pool.map(lambda d: download_day(d, folder), days)):
+        for day, result in zip(days, pool.map(one_day, days)):
             results.setdefault(result, []).append(day)
     return results
