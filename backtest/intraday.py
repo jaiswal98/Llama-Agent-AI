@@ -187,15 +187,16 @@ def hourly_bars(symbol: str) -> dict[date, np.ndarray]:
     """Yahoo's hourly prices by day, for days with all seven bars. Saved on disk."""
     path = HOURLY_DIR / f"{symbol}.json"
     if not path.exists():
-        for attempt in range(3):
+        # Yahoo refuses 730 days for a stock listed more recently.
+        for attempt, length in enumerate(("730d", "2y", "2y")):
             reply = requests.get(
                 f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}.NS",
-                params={"interval": "60m", "range": "730d"},
+                params={"interval": "60m", "range": length},
                 headers={"User-Agent": "Mozilla/5.0"}, timeout=30,
             )
             if reply.status_code in (200, 404):
                 break
-            time.sleep(2 * (attempt + 1))
+            time.sleep(attempt + 1)
         else:
             reply.raise_for_status()
         path.parent.mkdir(parents=True, exist_ok=True)

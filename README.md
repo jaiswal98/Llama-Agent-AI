@@ -123,6 +123,10 @@ One version passed on 2015 to 2021: holding the 10 stocks whose prices moved lea
 - Dividends are left out of both the stocks and Nifty. Income tax and Groww's API fee are not included.
 - An opening price more than 22% below the last close is read as a split or bonus issue. Two demergers are listed by hand in `stock_engine.py`.
 
+**Same-Day Trades**
+
+`python -m backtest intraday` tests 18 versions of rules that buy or short a large stock and close it the same day. It needs the files from `download-stocks`, and fetches hourly prices from Yahoo. None passed on the first years (2015 to 2021, or 2024 to 2025 for hourly prices). The later years haven't been looked at.
+
 **Paper Trading**
 
 `.github/workflows/paper-trading.yml` runs the calmest-stocks rule every trading day with Rs 100,000 of pretend money. It runs on GitHub, so your computer can be off. It places no real orders and uses no broker login.
