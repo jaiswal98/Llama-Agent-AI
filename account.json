@@ -71,6 +71,24 @@
      "last_close": 412.4
     }
    ]
+  },
+  "2026-12-28": {
+   "recorded_at": "2026-12-28T23:20:54+05:30",
+   "wanted": [
+    "SUNPHARMA",
+    "APOLLOHOSP",
+    "ITC",
+    "BHARTIARTL",
+    "ICICIBANK",
+    "KOTAKBANK",
+    "HDFCBANK",
+    "RELIANCE",
+    "TITAN",
+    "BEL"
+   ],
+   "review_due": false,
+   "sell": [],
+   "buy": []
   }
  }
 }
