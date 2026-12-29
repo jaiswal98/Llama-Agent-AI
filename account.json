@@ -89,6 +89,24 @@
    "review_due": false,
    "sell": [],
    "buy": []
+  },
+  "2026-12-29": {
+   "recorded_at": "2026-12-30T03:05:55+05:30",
+   "wanted": [
+    "SUNPHARMA",
+    "APOLLOHOSP",
+    "ITC",
+    "BHARTIARTL",
+    "ICICIBANK",
+    "KOTAKBANK",
+    "HDFCBANK",
+    "RELIANCE",
+    "TITAN",
+    "BEL"
+   ],
+   "review_due": false,
+   "sell": [],
+   "buy": []
   }
  }
 }
