@@ -5,7 +5,7 @@ Pretend money only. No real orders are placed.
 | On 2026-12-31 | Value | Change |
 | --- | --- | --- |
 | Account | Rs 99,730 | -0.3% |
-| Same money in Nifty 50 | Rs 99,202 | -0.8% |
+| Same money in Nifty 50 | Rs 100,117 | +0.1% |
 
 Charges and slippage so far: Rs 322. Dividends, tax and broker API fees are not included.
 
